@@ -55,7 +55,7 @@ web-time = "1"
 # .tar, .tar.gz: gzip by flate2 too; tar without its xattr feature, which
 # only tar's own unpacking onto a disk uses)
 zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
-sevenz-rust2 = { version = "0.25", default-features = false, features = ["bzip2", "ppmd"] }
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["bzip2", "ppmd"] }
 unrar-rs = { version = "0.16.4", default-features = false, features = ["crypto-rust"] }
 delharc = "0.8"
 # titles and artists compared in NFKC
