@@ -34,7 +34,10 @@ if [ -z "$about" ] || [ "$("$about" --version)" != "cargo-about $version" ]; the
   [ "$(uname -sm)" = "Linux x86_64" ] ||
     { echo "cargo-about $version is needed: cargo install cargo-about --locked --version $version" >&2; exit 1; }
   name="cargo-about-$version-x86_64-unknown-linux-musl"
-  curl -fsSL --retry 3 -o "$tmp/$name.tar.gz" \
+  # --retry-all-errors: curl retries a timeout and a 5xx by itself, but not
+  # the other statuses GitHub's downloads have answered with (the file is
+  # checked against the hash below, so a wrong answer cannot pass)
+  curl -fsSL --retry 3 --retry-all-errors -o "$tmp/$name.tar.gz" \
     "https://github.com/EmbarkStudios/cargo-about/releases/download/$version/$name.tar.gz"
   echo "$sha256  $tmp/$name.tar.gz" | sha256sum -c --quiet -
   tar -xzf "$tmp/$name.tar.gz" -C "$tmp" "$name/cargo-about"
