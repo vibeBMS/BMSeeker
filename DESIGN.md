@@ -188,9 +188,11 @@ Where a request goes is the link's to say only so far:
   user name before the host. `refusal::Refusals::before` asks nothing
   else, whoever asks.
 - Natively no host of this machine or its networks is asked (`localhost`,
-  loopback, private, link-local, shared and unique-local addresses, by
-  name, by the address as written, or by what a name resolves to: the
-  agent's resolver), unless `"local_hosts": true` (a mirror on a LAN). A
+  loopback, private, link-local, shared, unique-local and reserved
+  addresses, and IPv6 ones that stand for such an IPv4 one: mapped,
+  compatible, NAT64, 6to4; by name, by the address as written, or by what
+  a name resolves to: the agent's resolver), unless `"local_hosts": true`
+  (a mirror on a LAN). A
   proxy set for the requests is the user's own; it resolves the hosts
   asked through it.
 - Redirects are followed by `native::http::ask`, ten at most, each
@@ -294,6 +296,9 @@ and chart page, MediaFire, MEGA file and folder, browser-only hosts, direct; dea
 uploaders first: their mirrors with `third_party`, else a failure, nothing
 asked). `Follow` goes on with the
 next link (at most a few hops). Adding a host is adding it to the registry.
+A list of links a page or an API names (an event mirror's index, a BMS
+SEARCH work's downloads) and a source's list are taken as their web
+links, each once, the first 256; they are tried one after another.
 
 - A short link (`db.tt`, `bit.ly`) whose redirects end at a host bmseeker
   knows (Dropbox, Google Drive, ...) is opened from there.
