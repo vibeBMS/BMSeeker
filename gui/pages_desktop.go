@@ -47,6 +47,37 @@ func importArgs(lib, name, path string) []string {
 	return []string{"library", "import", "--library=" + lib, "--name=" + name, "--", path}
 }
 
+// pageWindow is the window p's link is shown in: someone else's page
+// (mygo's Untrusted: it calls no Go method, gets no permission, and opens
+// no window, downloads nothing and leaves its origin but as openPage's
+// handlers say), running the CLI's script.
+func pageWindow(p page, script string) mygo.WindowOptions {
+	return mygo.WindowOptions{
+		Title:  p.Title,
+		URL:    p.Link,
+		Width:  1100,
+		Height: 800,
+		Page:   mygo.PageOptions{PreloadScript: script, Untrusted: true},
+	}
+}
+
+// pageGoes reports whether a page's window follows it to url: a web page
+// (http or https), not a file or another program's link. Its redirects
+// and the Download button the window presses for the user are no gesture
+// of the user's, and go on as one does.
+func pageGoes(url string) bool {
+	return webLink(url)
+}
+
+// pageOpens reports whether what a page asks to open (window.open, a link
+// to a new window) goes to the system's browser: a web link the user
+// opened, by a click or a key. A page's own pop-ups (at load, from a
+// timer) and any other link open nowhere; no window of the app's is ever
+// opened for a page.
+func pageOpens(req mygo.WindowOpenRequest) bool {
+	return req.UserInitiated && webLink(req.URL)
+}
+
 // openPage shows p's link in a window of its own; its download (the first:
 // a page is opened for one song) goes into the library's downloads folder
 // and is imported, and the window closes.
@@ -64,19 +95,24 @@ func (a *app) openPage(p page) {
 		a.log = append(a.log, err.Error())
 		return
 	}
-	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:  p.Title,
-		URL:    p.Link,
-		Width:  1100,
-		Height: 800,
-		Page:   mygo.PageOptions{PreloadScript: a.pageScript()},
-	})
+	win := mygo.NewWindow(pageWindow(p, a.pageScript()))
 	pg := win.Page()
 	if pg == nil {
 		a.log = append(a.log, "this system has no web view to show the page")
 		win.Close()
 		return
 	}
+	pg.OnWillNavigate(func(e *mygo.NavigateEvent) {
+		if !pageGoes(e.URL) {
+			e.PreventDefault()
+		}
+	})
+	pg.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
+		if pageOpens(req) {
+			go mygo.Shell.OpenExternal(req.URL)
+		}
+		return nil
+	})
 	// the download's name as its page gives it ("": none has begun)
 	var name string
 	pg.OnWillDownload(func(e *mygo.DownloadEvent) {

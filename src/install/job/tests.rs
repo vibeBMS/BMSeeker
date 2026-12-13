@@ -724,6 +724,43 @@ fn install_tries_links_in_order() {
     assert!(matches!(&out.done[..], [Done::Failed(Failure::NoLink)]));
 }
 
+/// However long a source's list, its links are tried one after another (no
+/// deeper for each that ends without a request), the web links of its
+/// first ones only.
+#[test]
+fn long_source_lists_tried_in_turn() {
+    use crate::install::{Batch, Done};
+    let mut found = vec![String::new(); 50_000];
+    found.extend((0..50_000).map(|i| format!("https://1drv.ms/u/{i}")));
+    let done = std::thread::Builder::new()
+        .stack_size(256 << 10)
+        .spawn(move || {
+            let mut sources = crate::sources::Sources::default();
+            sources.push(Box::new(Known(found, false)));
+            let m = Arc::new(crate::fs::Mem::default());
+            let q = song_query("");
+            let d = Canned::default();
+            let out = install(
+                &m,
+                &q,
+                &[],
+                sources,
+                Batch::default(),
+                &Context::default(),
+                &d,
+            );
+            assert!(steps(&d).is_empty());
+            out.done
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(
+        matches!(&done[..], [Done::Page(u)] if u == "https://1drv.ms/u/0"),
+        "{done:?}"
+    );
+}
+
 /// A file the batch has had is not downloaded again; a cancel ends it.
 #[test]
 fn install_in_a_batch_and_cancelled() {

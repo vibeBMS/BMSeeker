@@ -35,12 +35,17 @@ func (a *app) pagesView(c *ui.Context) {
 // https, with a host. Any other (a table may say anything where a link
 // goes: a file's path, a script) is noted in the log and never opened.
 func (a *app) browsable(p page) bool {
-	u, err := url.Parse(p.Link)
-	if err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
+	if webLink(p.Link) {
 		return true
 	}
 	a.log = append(a.log, p.Title+": not a web link, not opened: "+p.Link)
 	return false
+}
+
+// webLink reports whether s is an http or https link with a host.
+func webLink(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
 // forgetPage takes p off the list of pages.

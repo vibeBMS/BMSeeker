@@ -85,9 +85,17 @@ impl Staged {
 
     /// Its files at and below the folder `dir`.
     pub(crate) fn below<'a>(&'a self, dir: &'a Path) -> impl Iterator<Item = usize> + 'a {
+        self.below_by_path(dir).iter().copied()
+    }
+
+    /// [`Staged::below`]'s files, by their paths (a folder's are together:
+    /// a path that starts with `dir` sorts after `dir` and before any other
+    /// after it).
+    fn below_by_path(&self, dir: &Path) -> &[usize] {
         let rel = |f: &usize| &self.members[*f].rel;
         let start = self.by_path.partition_point(|f| rel(f).as_path() < dir);
-        (self.by_path[start..].iter().copied()).take_while(move |f| rel(f).starts_with(dir))
+        let len = self.by_path[start..].partition_point(|f| rel(f).starts_with(dir));
+        &self.by_path[start..start + len]
     }
 
     /// The chart that the file `member` is.
@@ -145,13 +153,23 @@ impl Package {
             .any(|&f| class_of(&rel(&s.members[f].rel, Path::new(""))) == Some(Class::Audio))
     }
 
-    /// Its files at and below the folder `dir`.
-    pub(crate) fn below<'a>(
-        &'a self,
-        s: &'a Staged,
-        dir: &'a Path,
-    ) -> impl Iterator<Item = usize> + 'a {
-        s.below(dir).filter(|f| self.files.binary_search(f).is_ok())
+    /// Its files at and below the folder `dir`, by their paths: those of
+    /// the folder or its own, whichever are fewer, looked at (a chart on
+    /// its own in a folder of thousands is one file).
+    pub(crate) fn below(&self, s: &Staged, dir: &Path) -> impl Iterator<Item = usize> {
+        let all = s.below_by_path(dir);
+        let files: Vec<usize> = if self.files.len() < all.len() {
+            let mut own: Vec<usize> = (self.files.iter().copied())
+                .filter(|&f| s.members[f].rel.starts_with(dir))
+                .collect();
+            own.sort_by(|&a, &b| s.members[a].rel.cmp(&s.members[b].rel));
+            own
+        } else {
+            (all.iter().copied())
+                .filter(|f| self.files.binary_search(f).is_ok())
+                .collect()
+        };
+        files.into_iter()
     }
 
     /// Its files below the folder `dir` of one of its charts, by their
@@ -268,23 +286,39 @@ fn one_song(s: &Staged, charts: &[usize]) -> bool {
 /// on its own. Folders without charts are looked into. Not sure (a chart
 /// that cannot be read, a sound, image or movie left out of every package
 /// but in a folder above them all): the whole download, as one.
-pub(crate) fn split(s: &Staged) -> Vec<Package> {
+///
+/// Cancelled (`stop`): what it came to by then, which is not to be used.
+pub(crate) fn split(s: &Staged, stop: Option<&Progress>) -> Vec<Package> {
     if s.charts.is_empty() {
         return Vec::new();
     }
     let tree = Tree::of(s);
     let mut out = Vec::new();
-    walk(s, &tree, Path::new(""), &mut out);
+    let stop = || stop.is_some_and(|p| p.cancelled());
+    walk(s, &tree, Path::new(""), &stop, &mut out);
+    if stop() {
+        return out;
+    }
     let mut packed: HashSet<usize> = HashSet::new();
     for p in &out {
         packed.extend(p.files.iter().copied());
     }
     let unread = s.charts.iter().any(|c| c.info.is_none());
     // (a file in a folder above every package, a cover beside a song's
-    // folder, is no song's: in none)
+    // folder, is no song's: in none. Such a folder is one the packages'
+    // common folder is in, or that folder itself when no package is it.)
+    let common = (out.iter().map(|p| p.root.clone())).reduce(|a, b| {
+        (a.components().zip(b.components()))
+            .take_while(|(x, y)| x == y)
+            .map(|(x, _)| x)
+            .collect()
+    });
+    let common_is_one = out.iter().any(|p| Some(&p.root) == common.as_ref());
     let above = |m: &Member| {
         let dir = m.rel.parent().unwrap_or(Path::new(""));
-        out.iter().all(|p| p.root != dir && p.root.starts_with(dir))
+        common
+            .as_ref()
+            .is_none_or(|c| c.starts_with(dir) && (c != dir || !common_is_one))
     };
     let left_out = s.members.iter().enumerate().any(|(i, m)| {
         !packed.contains(&i) && class_of(&rel(&m.rel, Path::new(""))).is_some() && !above(m)
@@ -296,8 +330,15 @@ pub(crate) fn split(s: &Staged) -> Vec<Package> {
 }
 
 /// The packages at and below the folder `dir`; whether it holds charts.
-fn walk(s: &Staged, tree: &Tree, dir: &Path, out: &mut Vec<Package>) -> bool {
-    let Some((files, subdirs)) = tree.dirs.get(dir) else {
+/// (`stop`: no more is looked at.)
+fn walk(
+    s: &Staged,
+    tree: &Tree,
+    dir: &Path,
+    stop: &dyn Fn() -> bool,
+    out: &mut Vec<Package>,
+) -> bool {
+    let Some((files, subdirs)) = tree.dirs.get(dir).filter(|_| !stop()) else {
         return false;
     };
     let charts: Vec<usize> = files.iter().filter_map(|&f| s.chart_of(f)).collect();
@@ -327,7 +368,7 @@ fn walk(s: &Staged, tree: &Tree, dir: &Path, out: &mut Vec<Package>) -> bool {
     }
     let mut child_charts = false;
     for d in subdirs {
-        child_charts |= walk(s, tree, d, out);
+        child_charts |= walk(s, tree, d, stop, out);
     }
     if charts.is_empty() {
         return child_charts;
@@ -425,7 +466,7 @@ mod tests {
     }
 
     fn roots(s: &Staged) -> Vec<(String, usize, usize)> {
-        let mut v: Vec<(String, usize, usize)> = split(s)
+        let mut v: Vec<(String, usize, usize)> = split(s, None)
             .into_iter()
             .map(|p| (rel(&p.root, Path::new("")), p.charts.len(), p.files.len()))
             .collect();
@@ -559,7 +600,7 @@ mod tests {
         s.charts[0].info = None;
         assert_eq!(roots(&s), [("".into(), 2, 3)]);
         // no chart: no package
-        assert!(split(&staged(&[("x.ogg", "x")])).is_empty());
+        assert!(split(&staged(&[("x.ogg", "x")]), None).is_empty());
     }
 
     /// A download of folders and charts beyond counting: each folder's
@@ -580,8 +621,12 @@ mod tests {
         let files: Vec<(&str, &str)> =
             (paths.iter().map(|(p, b)| (p.as_str(), b.as_str()))).collect();
         let s = staged(&files);
-        let packages = split(&s);
+        let packages = split(&s, None);
         assert_eq!(packages.len(), 20_000);
+        // (cancelled: no more is looked at)
+        let stop = Progress::new();
+        stop.cancel();
+        assert!(split(&s, Some(&*stop)).is_empty());
         assert!(packages
             .iter()
             .all(|p| p.charts.len() == 1 && p.files.len() == 2));
@@ -594,7 +639,7 @@ mod tests {
         let files: Vec<(&str, &str)> =
             (paths.iter().map(|(p, b)| (p.as_str(), b.as_str()))).collect();
         let s = staged(&files);
-        let packages = split(&s);
+        let packages = split(&s, None);
         assert_eq!(roots(&s), [("Song".into(), 3_000, 33_000)]);
         assert!(packages[0].has_audio(&s));
         // (each chart has one of its two sounds)
@@ -650,7 +695,7 @@ mod tests {
     fn classified() {
         use crate::library::Owned;
         let s = staged(&[("Song/a.bms", SONG), ("Song/01.ogg", "x")]);
-        let p = &split(&s)[0];
+        let p = &split(&s, None)[0];
         let rules = Rules::default();
         let mem = crate::fs::Mem::default();
         let lib = Library::new(Path::new("bms"));
@@ -669,13 +714,13 @@ mod tests {
         );
         // charts only: a 差分 unless a song's link brought it
         let d = staged(&[("x.bms", SONG)]);
-        let q = &split(&d)[0];
+        let q = &split(&d, None)[0];
         assert_eq!(
             classify(&mem, q, &d, &lib, Role::Any, rules),
             PackageKind::Diff
         );
         let d2 = staged(&[("x.bms", SONG), ("y.ogg", "x")]);
-        let q2 = &split(&d2)[0];
+        let q2 = &split(&d2, None)[0];
         assert_eq!(
             classify(&mem, q2, &d2, &lib, Role::Song, rules),
             PackageKind::Song
@@ -701,7 +746,7 @@ mod tests {
             ("Song/b.bms", "#TITLE Song [B]\n#WAV01 01.wav\n"),
             ("Song/01.ogg", "x"),
         ]);
-        let m = &split(&more)[0];
+        let m = &split(&more, None)[0];
         assert_eq!(
             classify(&mem, m, &more, &lib, Role::Song, rules),
             PackageKind::Diff

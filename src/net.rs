@@ -476,8 +476,9 @@ pub(crate) fn plainly_written(url: &str) -> bool {
 /// Whether the host name `host` (an IPv6 address with or without its
 /// brackets) is this machine or one of a network of its own: the name
 /// `localhost` (and those under it), an address that is unspecified,
-/// loopback, private, link-local, shared (100.64/10) or unique-local, or
-/// a number that is no plain IPv4 address (`2130706433`, `0x7f.1`, which
+/// loopback, private, link-local, shared (100.64/10), unique-local or
+/// reserved, or that stands for one ([`local_address`]), or a number that
+/// is no plain IPv4 address (`2130706433`, `0x7f.1`, which
 /// a resolver reads as one); no name at all too.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn local_host(host: &str) -> bool {
@@ -498,7 +499,12 @@ pub(crate) fn local_host(host: &str) -> bool {
 }
 
 /// Whether `ip` is this machine's or a network of its own's
-/// ([`local_host`]).
+/// ([`local_host`]): also one reserved for tests between networks
+/// (198.18/15) or for later use (240/4), and an IPv6 address that stands
+/// for an IPv4 one that is (written as IPv4: mapped `::ffff:…`,
+/// compatible `::…`; translated: NAT64 `64:ff9b::…`, 6to4 `2002:…`), or
+/// that a network translates as it sees fit (NAT64's local-use
+/// `64:ff9b:1::/48`).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn local_address(ip: std::net::IpAddr) -> bool {
     match ip {
@@ -508,19 +514,43 @@ pub(crate) fn local_address(ip: std::net::IpAddr) -> bool {
                 || a.is_loopback()
                 || a.is_private()
                 || a.is_link_local()
-                || a.is_broadcast()
+                || x >= 240
                 || (x == 100 && y & 0xc0 == 64)
+                || (x == 198 && y & 0xfe == 18)
         }
-        std::net::IpAddr::V6(a) => match a.to_ipv4_mapped() {
-            Some(v4) => local_address(std::net::IpAddr::V4(v4)),
-            None => {
-                a.is_unspecified()
-                    || a.is_loopback()
-                    || a.segments()[0] & 0xfe00 == 0xfc00
-                    || a.segments()[0] & 0xffc0 == 0xfe80
+        std::net::IpAddr::V6(a) => {
+            let s = a.segments();
+            match embedded_v4(a) {
+                Some(v4) => local_address(std::net::IpAddr::V4(v4)),
+                None => {
+                    a.is_unspecified()
+                        || a.is_loopback()
+                        || s[0] & 0xfe00 == 0xfc00
+                        || s[0] & 0xffc0 == 0xfe80
+                        || s[..3] == [0x64, 0xff9b, 1]
+                }
             }
-        },
+        }
     }
+}
+
+/// The IPv4 address an IPv6 one stands for: mapped (`::ffff:a.b.c.d`),
+/// compatible (`::a.b.c.d`, not `::` nor `::1`), NAT64's well-known prefix
+/// (`64:ff9b::a.b.c.d`) or 6to4's (`2002:aabb:ccdd::…`).
+#[cfg(not(target_arch = "wasm32"))]
+fn embedded_v4(a: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
+    let s = a.segments();
+    let v4 = |hi: u16, lo: u16| std::net::Ipv4Addr::from((u32::from(hi) << 16) | u32::from(lo));
+    if let Some(v4) = a.to_ipv4_mapped() {
+        return Some(v4);
+    }
+    if s[..6] == [0; 6] && !a.is_unspecified() && !a.is_loopback() {
+        return Some(v4(s[6], s[7]));
+    }
+    if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+        return Some(v4(s[6], s[7]));
+    }
+    (s[0] == 0x2002).then(|| v4(s[1], s[2]))
 }
 
 /// Whether `host` is `domain` or a name under it, in any case.
@@ -731,6 +761,23 @@ mod tests {
             "[fc00::1]",
             "[::ffff:127.0.0.1]",
             "[::ffff:192.168.0.1]",
+            // reserved: tests between networks, later use
+            "198.18.0.1",
+            "198.19.255.255",
+            "240.0.0.1",
+            "254.1.2.3",
+            // IPv6 that stands for such an IPv4 address
+            "[::127.0.0.1]",
+            "[::10.0.0.1]",
+            "[64:ff9b::127.0.0.1]",
+            "[64:ff9b::a9fe:a9fe]",
+            "[64:ff9b::192.168.1.1]",
+            "[2002:7f00:1::1]",
+            "[2002:c0a8:101::]",
+            "[2002:a9fe:a9fe:1:2:3:4:5]",
+            // translated as a network sees fit
+            "[64:ff9b:1::1]",
+            "[64:ff9b:1:ffff::8.8.8.8]",
             // what a resolver reads as an address
             "2130706433",
             "0x7f000001",
@@ -749,6 +796,14 @@ mod tests {
             "192.169.1.1",
             "[2001:db8::1]",
             "[::ffff:8.8.8.8]",
+            "198.17.255.255",
+            "198.20.0.1",
+            "239.255.255.255",
+            "[::8.8.8.8]",
+            "[64:ff9b::8.8.8.8]",
+            "[64:ff9b:2::1]",
+            "[2002:808:808::1]",
+            "[2003::1]",
             "1drv.ms",
             "a.0x.dev",
         ] {

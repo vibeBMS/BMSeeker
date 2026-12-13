@@ -11,9 +11,12 @@
 //! `X-Final-Url`) are no host's.
 //!
 //! A synchronous request has one time limit and gives its body whole: an
-//! answer has `ANSWER_MS`, a download `DOWNLOAD_MS`, and what came larger
-//! than it may be (an answer's kind, `DOWNLOAD_MAX`) is dropped before it
-//! is copied into the page's memory.
+//! answer has `ANSWER_MS`, a download `DOWNLOAD_MS`. An answer declared
+//! larger than it may be (an answer's kind, `DOWNLOAD_MAX`) is refused
+//! before its body is read; one that came larger without saying so is
+//! dropped before it is copied into the page's memory (the browser has
+//! held it whole by then: a synchronous request gives no bytes before the
+//! end, and the proxy bounds what it passes on).
 
 pub use bmseeker::web::{proxied, sends_cors, PROXY};
 
@@ -26,7 +29,9 @@ mod xhr {
     use bmseeker::install::job::{Driver, Effect, Fed, Unserved};
     use bmseeker::net::disposition_name;
     use bmseeker::net::{NetError, Request};
-    use bmseeker::web::{served, unserved, ANSWER_MS, DOWNLOAD_MAX, DOWNLOAD_MS};
+    use bmseeker::web::{
+        declared_too_large, served, unserved, ANSWER_MS, DOWNLOAD_MAX, DOWNLOAD_MS,
+    };
     use web_sys::{XmlHttpRequest, XmlHttpRequestResponseType};
 
     /// The job's effects done in a worker, one at a time, blocking it:
@@ -50,7 +55,8 @@ mod xhr {
     }
 
     /// `url`'s answer within `timeout_ms`, its body if it has `limit`
-    /// bytes at most (a larger one is left where the browser has it).
+    /// bytes at most (one declared larger is not read; a larger one is
+    /// left where the browser has it).
     fn send(
         method: &str,
         url: &str,
@@ -89,6 +95,10 @@ mod xhr {
             return Err(NetError::Other(
                 "the connection failed (or the proxy refused it)".into(),
             ));
+        }
+        let declared = xhr.get_response_header("Content-Length").ok().flatten();
+        if let Some(e) = declared_too_large(declared.as_deref(), limit) {
+            return Err(e);
         }
         let bytes = xhr
             .response()

@@ -108,23 +108,31 @@ impl Acquire {
         }
     }
 
-    fn resolved(&mut self, step: Step<Result<Target, Fetch>>) -> Step<Result<Got, Fetch>> {
-        self.cx.at(self.r.task.link());
-        match step {
-            Step::Do(e) => Step::Do(e),
-            Step::Done(Ok(t)) => {
-                let dead = self.dead.lock().unwrap();
-                let failed = (dead.get(&dead_key(&t)))
-                    .filter(|(_, round)| *round >= self.round)
-                    .map(|(e, _)| e.clone());
-                drop(dead);
-                if let Some(e) = failed {
-                    return self.failed(Fetch::Failed(e), None);
+    /// What the resolver came to: its file downloaded; else the next link
+    /// its page named, one after another while each fails at once.
+    fn resolved(&mut self, mut step: Step<Result<Target, Fetch>>) -> Step<Result<Got, Fetch>> {
+        loop {
+            self.cx.at(self.r.task.link());
+            let e = match step {
+                Step::Do(e) => return Step::Do(e),
+                Step::Done(Ok(t)) => {
+                    let dead = self.dead.lock().unwrap();
+                    let failed = (dead.get(&dead_key(&t)))
+                        .filter(|(_, round)| *round >= self.round)
+                        .map(|(e, _)| e.clone());
+                    drop(dead);
+                    let Some(e) = failed else {
+                        self.again = Again::default();
+                        return self.download(t);
+                    };
+                    Fetch::Failed(e)
                 }
-                self.again = Again::default();
-                self.download(t)
-            }
-            Step::Done(Err(e)) => self.failed(e, None),
+                Step::Done(Err(e)) => e,
+            };
+            step = match self.retry(e, None) {
+                Ok(step) => step,
+                Err(e) => return Step::Done(Err(e)),
+            };
         }
     }
 
@@ -193,6 +201,19 @@ impl Acquire {
     /// there): opened from where it ended, if a host there knows its way;
     /// else the next link its page named; else the end.
     fn failed(&mut self, e: Fetch, moved: Option<String>) -> Step<Result<Got, Fetch>> {
+        match self.retry(e, moved) {
+            Ok(step) => self.resolved(step),
+            Err(e) => Step::Done(Err(e)),
+        }
+    }
+
+    /// [`Acquire::failed`]'s way on: the resolver started again, else
+    /// what it ends with.
+    fn retry(
+        &mut self,
+        e: Fetch,
+        moved: Option<String>,
+    ) -> Result<Step<Result<Target, Fetch>>, Fetch> {
         let cancelled = self.cx.cancelled();
         let hosts = &self.cx.hosts;
         let rehost = moved.filter(|u| {
@@ -203,16 +224,14 @@ impl Acquire {
             (Fetch::Page, Some(u)) if !cancelled && self.moves < MOVES => {
                 self.moves += 1;
                 self.r = TaskJob::new(Resolver::new(&u, self.want.clone(), &self.cx));
-                let step = self.r.start();
-                self.resolved(step)
+                Ok(self.r.start())
             }
             // a mirror the page named, when this file did not come
             (_, _) if !cancelled && self.r.task.try_next() => {
                 self.cx.stage(crate::progress::Stage::Finding);
-                let step = self.r.start();
-                self.resolved(step)
+                Ok(self.r.start())
             }
-            (e, _) => Step::Done(Err(e)),
+            (e, _) => Err(e),
         }
     }
 }
@@ -525,15 +544,26 @@ impl Install {
         }
     }
 
-    /// The next link, else the next source's, else the end.
+    /// The next link, else the next source's, else the end: one after
+    /// another, however many end without a request.
     pub(super) fn next(&mut self) -> Step<Vec<Done>> {
         loop {
+            if let Some(step) = self.next_one() {
+                return step;
+            }
+        }
+    }
+
+    /// The next link's or source's job started: what it asks, or the end;
+    /// `None` when it ended at once and the next is to be started.
+    fn next_one(&mut self) -> Option<Step<Vec<Done>>> {
+        loop {
             if self.cx.cancelled() {
-                return Step::Done(vec![Done::Failed(NetError::Cancelled.into())]);
+                return Some(Step::Done(vec![Done::Failed(NetError::Cancelled.into())]));
             }
             // another job brought it in (a pack of several entries' charts)
             if let Some(dir) = super::entry::holding(&self.lib, &self.chart) {
-                return Step::Done(vec![Done::Owned(dir)]);
+                return Some(Step::Done(vec![Done::Owned(dir)]));
             }
             let Some(link) = self.links.pop_front() else {
                 break;
@@ -558,12 +588,12 @@ impl Install {
                         self.cx.stage(crate::progress::Stage::Waiting);
                         self.links.push_front(link);
                         self.doing = Doing::Waiting;
-                        return Step::Do(Effect::Sleep(BUSY_WAIT));
+                        return Some(Step::Do(Effect::Sleep(BUSY_WAIT)));
                     }
                     let failed = self.wait.take().and_then(|w| w.failed);
                     self.tried.insert(key);
                     match self.tries.record(failed.unwrap_or_default()) {
-                        Some(done) => return Step::Done(done),
+                        Some(done) => return Some(Step::Done(done)),
                         None => continue,
                     }
                 }
@@ -571,7 +601,7 @@ impl Install {
                     self.wait = None;
                     self.tried.insert(key);
                     match self.tries.record(self.had(link, had)) {
-                        Some(done) => return Step::Done(done),
+                        Some(done) => return Some(Step::Done(done)),
                         None => continue,
                     }
                 }
@@ -618,7 +648,7 @@ impl Install {
         // the sources' links, one source after another
         let source = self.sources.iter().nth(self.next_source);
         let Some(source) = source.filter(|_| !self.cx.cancelled()) else {
-            return Step::Done(std::mem::take(&mut self.tries).end());
+            return Some(Step::Done(std::mem::take(&mut self.tries).end()));
         };
         self.next_source += 1;
         self.checked = source.checked();
@@ -628,28 +658,39 @@ impl Install {
         self.finding(find, step)
     }
 
+    /// What a source's task came to: what it asks; else, its links taken
+    /// (the web links of its list, as many as a page's: [`web_links`]),
+    /// `None`.
+    ///
+    /// [`web_links`]: crate::hosts::web_links
     fn finding(
         &mut self,
         find: TaskJob<BoxTask<Vec<String>>>,
         step: Step<Vec<String>>,
-    ) -> Step<Vec<Done>> {
+    ) -> Option<Step<Vec<Done>>> {
         match step {
             Step::Do(e) => {
                 self.doing = Doing::Finding(find);
-                Step::Do(e)
+                Some(Step::Do(e))
             }
             Step::Done(found) => {
-                self.links = found.into();
-                self.next()
+                self.links = crate::hosts::web_links(found).into();
+                None
             }
         }
     }
 
-    fn acquiring(&mut self, t: Box<Trying>, step: Step<Result<Got, Fetch>>) -> Step<Vec<Done>> {
+    /// What a link's job came to: what it asks, or the end; `None` when the
+    /// next link is to be tried.
+    fn acquiring(
+        &mut self,
+        t: Box<Trying>,
+        step: Step<Result<Got, Fetch>>,
+    ) -> Option<Step<Vec<Done>>> {
         let got = match step {
             Step::Do(e) => {
                 self.doing = Doing::Trying(t);
-                return Step::Do(e);
+                return Some(Step::Do(e));
             }
             Step::Done(got) => got,
         };
@@ -677,10 +718,15 @@ impl Install {
                 failed: Some(done),
                 ..Default::default()
             });
-            return self.next();
+            return None;
         }
-        match self.tries.record(done) {
-            Some(done) => Step::Done(done),
+        self.tries.record(done).map(Step::Done)
+    }
+
+    /// `step`, else the next link's.
+    fn or_next(&mut self, step: Option<Step<Vec<Done>>>) -> Step<Vec<Done>> {
+        match step {
+            Some(step) => step,
             None => self.next(),
         }
     }
@@ -749,11 +795,13 @@ impl Install {
         match std::mem::replace(&mut self.doing, Doing::Nothing) {
             Doing::Finding(mut f) => {
                 let step = f.feed(fed);
-                self.finding(f, step)
+                let then = self.finding(f, step);
+                self.or_next(then)
             }
             Doing::Trying(mut t) => {
                 let step = t.acquire.feed(fed);
-                self.acquiring(t, step)
+                let then = self.acquiring(t, step);
+                self.or_next(then)
             }
             Doing::Waiting => self.next(),
             Doing::Nothing => {

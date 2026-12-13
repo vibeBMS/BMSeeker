@@ -1663,3 +1663,35 @@ fn a_songs_folder_listed_in_another_case_is_anothers() {
         assert_eq!(own.covers(&to(f), Spelling::Case), covered, "{f}");
     }
 }
+
+/// Many charts on their own in one folder, many files in the folder above:
+/// each chart's files are its own, looked at without the others', and
+/// which files are in no package is seen once for all of them.
+#[test]
+fn many_charts_on_their_own() {
+    const N: usize = 20_000;
+    let m = store(&[]);
+    let charts: Vec<(String, String)> = (0..N)
+        .map(|i| {
+            let chart = format!("#TITLE Song {i}\n#ARTIST a{i}\n#WAV01 k{i}.wav\n");
+            (format!("a/s{i}.bms"), chart)
+        })
+        .chain((0..N).map(|i| (format!("c{i}.png"), "x".into())))
+        .collect();
+    let files: Vec<(&str, &str)> = (charts.iter())
+        .map(|(p, b)| (p.as_str(), b.as_str()))
+        .collect();
+    let s = staged(&m, &files);
+    let t = std::time::Instant::now();
+    let packages = crate::package::split(&s, None);
+    assert_eq!(packages.len(), N);
+    let items = plan(&m, &s, &lib(&m), &req(Role::Diff));
+    assert_eq!(items.len(), N);
+    // (a few seconds at most, unoptimised; each package's own walk of the
+    // folder made it many minutes)
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(60),
+        "{:?}",
+        t.elapsed()
+    );
+}

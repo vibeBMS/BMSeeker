@@ -98,7 +98,8 @@ How BMSeeker behaves towards these sites:
   LAN), and a redirect from https to http is not followed.
 - It does not bypass access controls: no solving or evading of challenges, CAPTCHAs, logins or download limits.
   A link that needs a browser is shown to the user in one (the window's web view presses a OneDrive share page's
-  Download button once, as a person would; the web page opens it in a tab).
+  Download button once, as a person would; the web page opens it in a tab). The window's web view treats the page
+  as someone else's: it goes to web pages only, and opens the system's browser only for a link the user clicked.
   Google Drive's "can't scan this file for viruses" notice is passed (`confirm=t`), as a browser's "Download anyway"
   does: it is a notice, not an access control, and what is downloaded is treated as untrusted either way.
 
