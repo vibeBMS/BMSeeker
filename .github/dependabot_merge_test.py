@@ -3,6 +3,7 @@
 prints the updates that wait for a person): python3 .github/dependabot_merge_test.py
 (CI's test job runs it)."""
 import pathlib
+import re
 import subprocess
 import sys
 import textwrap
@@ -59,6 +60,25 @@ class Held(unittest.TestCase):
 
     def test_no_update_found(self):
         self.assertEqual(held("Something else\n"), ["no"])
+
+
+class Merged(unittest.TestCase):
+    def test_a_merge_starts_ci_on_the_default_branch(self):
+        # A merge made with a workflow's own token starts no workflow run, so
+        # main would go untested and unpublished (nightly, site, update list)
+        # until a person pushes: each merge is followed by CI started on the
+        # default branch, which the job's token is allowed to do
+        merging = [p for p in sorted(WORKFLOW.parent.glob("*.yml")) if "gh pr merge" in p.read_text()]
+        self.assertIn(WORKFLOW, merging)
+        for path in merging:
+            text = path.read_text()
+            self.assertTrue("actions: write" in text, f"{path.name}: no actions: write")
+            self.assertTrue("BASE: ${{ github.event.repository.default_branch }}" in text, f"{path.name}: no BASE: ${{ github.event.repository.default_branch }}")
+            for merge in re.finditer(r"^ *[^#\n]*gh pr merge [^\n]*$", text, re.M):
+                after = text[merge.end():].lstrip("\n").split("\n")
+                # the next command, past comments, starts CI
+                command = next(line for line in after if not line.strip().startswith("#"))
+                self.assertIn('gh workflow run ci.yml -R "$REPO" --ref "$BASE"', command, f"{path.name}: {merge[0].strip()}")
 
 
 if __name__ == "__main__":

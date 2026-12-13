@@ -30,9 +30,9 @@ jobs:
   # changed) are deleted, so the repository's 10 GB hold one set. It runs
   # first, beside the builds, so a newer push cancelling this run does not
   # skip it, and the space is free before this run saves. A replaced key
-  # stays until the next push: it is what this run's jobs restore from.
+  # stays until the next run of main: it is what this run's jobs restore from.
   cache-prune:
-    if: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    if: ${{ github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     runs-on: ubuntu-latest
     permissions:
       actions: write
