@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -469,6 +470,41 @@ func TestOnlyWebLinksOpen(t *testing.T) {
 	for _, l := range []string{"https://1drv.ms/b", "HTTP://example.com/a?b#c"} {
 		if !a.browsable(page{Link: l}) {
 			t.Errorf("%q is a web link", l)
+		}
+	}
+}
+
+// A page's window is someone else's page: it follows the page to web
+// pages only, and opens the system's browser only for a web link the user
+// opened.
+func TestPageWindows(t *testing.T) {
+	o := pageWindow(page{Title: "Song", Link: "https://1drv.ms/b"}, "script")
+	if !o.Page.Untrusted || o.Page.PreloadScript != "script" || o.URL != "https://1drv.ms/b" {
+		t.Errorf("options %+v", o)
+	}
+	for _, u := range []string{"https://onedrive.live.com/?id=x", "http://example.com/a.zip"} {
+		if !pageGoes(u) {
+			t.Errorf("%q: not followed", u)
+		}
+	}
+	for _, u := range []string{"file:///etc/passwd", "search-ms:query=x", "javascript:alert(1)", "mygo://app/", "https:///x", ""} {
+		if pageGoes(u) {
+			t.Errorf("%q: followed", u)
+		}
+	}
+	opens := []struct {
+		url  string
+		user bool
+		want bool
+	}{
+		{"https://example.com/", true, true},
+		{"https://example.com/", false, false},
+		{"file:///x", true, false},
+		{"ms-settings:", true, false},
+	}
+	for _, c := range opens {
+		if got := pageOpens(mygo.WindowOpenRequest{URL: c.url, UserInitiated: c.user}); got != c.want {
+			t.Errorf("%q (user %v): %v", c.url, c.user, got)
 		}
 	}
 }
