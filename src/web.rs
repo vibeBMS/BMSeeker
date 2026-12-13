@@ -74,6 +74,19 @@ pub fn served(
     Ok(Served::bytes(body, name, at))
 }
 
+/// The error of an answer whose declared length (its `Content-Length`) is
+/// over `limit` bytes: refused as soon as it is known, before its body is
+/// read. (None: none declared, or no more than that.)
+pub fn declared_too_large(content_length: Option<&str>, limit: usize) -> Option<NetError> {
+    let declared = content_length?.trim();
+    if declared.is_empty() || !declared.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // (more digits than a u64 holds: larger than any limit)
+    let over = declared.parse::<u64>().map_or(true, |n| n > limit as u64);
+    over.then(|| crate::net::too_large(limit))
+}
+
 /// The error of an answer of `status` to `url` that is no success, its
 /// body `body`: one the proxy gave itself (`through` it, with no
 /// `X-Final-Url`: this page's origin not allowed) is no host's; else as
@@ -111,6 +124,23 @@ mod tests {
             proxied("http://localhost:8788/", "http://127.0.0.1:9/s.zip"),
             "http://localhost:8788/?url=http%3A%2F%2F127.0.0.1%3A9%2Fs.zip"
         );
+    }
+
+    /// An answer declared larger than it may be is refused before its body
+    /// is read; one declared no larger, or not at all, is read.
+    #[test]
+    fn declared_lengths() {
+        let limit = 2 << 20;
+        assert_eq!(
+            declared_too_large(Some("2097153"), limit),
+            Some(crate::net::too_large(limit))
+        );
+        assert!(declared_too_large(Some(" 99999999999999999999 "), limit).is_some());
+        assert!(declared_too_large(Some(&u64::MAX.to_string()), limit).is_some());
+        assert!(declared_too_large(Some("2097152"), limit).is_none());
+        assert!(declared_too_large(Some("0"), limit).is_none());
+        assert!(declared_too_large(Some("x"), limit).is_none());
+        assert!(declared_too_large(None, limit).is_none());
     }
 
     /// A MEGA file a page downloaded is the one its key was made for, or
