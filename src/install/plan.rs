@@ -820,7 +820,10 @@ pub(crate) fn plan(fs: &dyn Fs, s: &Staged, lib: &Library, req: &Request) -> Vec
         }
     }
     let diff = req.role == Role::Diff || s.loose;
-    let packages = split(s);
+    let packages = split(s, req.progress.as_deref());
+    if req.cancelled() {
+        return cancelled();
+    }
     if packages.is_empty() {
         // no chart at all: a song's folder of whatever it is, or nothing
         return vec![if diff {
