@@ -90,23 +90,19 @@ pub(crate) struct File {
 }
 
 impl Work {
-    /// Its links: its downloads, then its venue pages.
+    /// Its links: its downloads, then its venue pages (the web links,
+    /// each once, as many as a page's: [`web_links`]).
+    ///
+    /// [`web_links`]: crate::hosts::web_links
     pub(crate) fn links(&self) -> Vec<String> {
         let urls = |links: &[Link]| -> Vec<String> {
-            links
-                .iter()
-                .map(|d| d.url.trim().to_string())
-                .filter(|u| u.starts_with("http"))
-                .collect()
+            crate::hosts::web_links(links.iter().map(|d| d.url.trim().to_string()))
         };
-        let mut out = urls(&self.downloads);
-        for u in urls(&self.related_links) {
+        let venues = urls(&self.related_links).into_iter().filter(|u| {
             let host = u.split('/').nth(2).unwrap_or("").to_ascii_lowercase();
-            if VENUES.contains(&host.as_str()) && !out.contains(&u) {
-                out.push(u);
-            }
-        }
-        out
+            VENUES.contains(&host.as_str())
+        });
+        crate::hosts::web_links(urls(&self.downloads).into_iter().chain(venues))
     }
 }
 
@@ -207,15 +203,7 @@ impl Task for Lookup {
                 } else {
                     Vec::new()
                 };
-                let mut out: Vec<String> = Vec::new();
-                for w in pick {
-                    for u in w.links() {
-                        if !out.contains(&u) {
-                            out.push(u);
-                        }
-                    }
-                }
-                Next::Done(out)
+                Next::Done(crate::hosts::web_links(pick.iter().flat_map(|w| w.links())))
             }
         }
     }
@@ -271,6 +259,17 @@ mod tests {
                 "http://manbow.nothing.sh/event/event.cgi?action=More_def&num=1&event=1".into()
             ])
         );
+    }
+
+    /// A work's list: the web links of its first ones, each once.
+    #[test]
+    fn a_long_download_list() {
+        let mut urls = vec![r#"{"url":"http"}"#.to_string(); 2000];
+        urls.extend((0..3000).map(|i| format!(r#"{{"url":"https://d/{}.zip"}}"#, i % 1000)));
+        let body = format!(r#"{{"downloads":[{}]}}"#, urls.join(","));
+        let links = crate::json::object_of::<Work>(body.as_bytes()).links();
+        assert_eq!(links.len(), crate::hosts::MAX_LINKS);
+        assert_eq!(links[..2], ["https://d/0.zip", "https://d/1.zip"]);
     }
 
     #[test]

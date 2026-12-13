@@ -111,10 +111,11 @@ impl Task for ManbowWork {
                     return Next::Done(Resolved::File(Target::named(f.url, original)));
                 }
                 // not mirrored: its links as checked, the work's page last
-                let mut links = work.links;
+                let mut links = super::web_links(work.links);
                 if links.is_empty() {
                     return self.venue();
                 }
+                links.truncate(super::MAX_LINKS - 1);
                 links.push(self.link.clone());
                 Next::Done(Resolved::Follow(links))
             }
@@ -383,6 +384,39 @@ mod tests {
         assert!(r.try_next());
         assert!(run(&mut r, &http).is_err());
         assert!(!r.try_next());
+    }
+
+    /// An index's long list: its first web links, the work's page last.
+    #[test]
+    fn a_long_indexed_list() {
+        use crate::hosts::{Context, Resolver, MAX_LINKS};
+        use crate::net::{run, Canned};
+        let catalog: &[u8] =
+            br#"[{"venue":146,"mirror":false,"index":"https://raw.example/x/index.json"}]"#;
+        let mut links = vec![String::from(r#""""#); 1000];
+        links.extend((0..1000).map(|i| format!(r#""https://up.example/{i}.zip""#)));
+        let index = format!(r#"[{{"num":94,"files":[],"links":[{}]}}]"#, links.join(","));
+        let http = Canned(vec![
+            (CATALOG.into(), Ok(catalog.to_vec())),
+            (
+                "https://raw.example/x/index.json".into(),
+                Ok(index.into_bytes()),
+            ),
+        ]);
+        let mut r = Resolver::new(LINK, None, &Context::default());
+        let mut got = vec![run(&mut r, &http)];
+        while r.try_next() {
+            got.push(run(&mut r, &http));
+        }
+        assert_eq!(got.len(), MAX_LINKS);
+        assert_eq!(got[0].as_ref().unwrap().url, "https://up.example/0.zip");
+        let last = &got[MAX_LINKS - 2];
+        assert_eq!(
+            last.as_ref().unwrap().url,
+            format!("https://up.example/{}.zip", MAX_LINKS - 2)
+        );
+        // (the work's page, which gives nothing here)
+        assert!(got[MAX_LINKS - 1].is_err());
     }
 
     #[test]

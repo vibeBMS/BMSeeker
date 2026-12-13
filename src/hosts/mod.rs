@@ -37,6 +37,7 @@ pub(crate) use mega::{pack_artist, MEGA_CHANGED};
 use crate::config::Config;
 use crate::net::{Answer, BoxTask, NetError, Next, Task};
 use crate::progress::{Progress, Stage};
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 /// Why a link gave no file.
@@ -326,6 +327,22 @@ pub const STALL_MS: u64 = 60_000;
 /// Links followed at most before giving up.
 const MAX_HOPS: u8 = 3;
 
+/// Links taken from one page's or answer's list (its first): an author
+/// names a few, and a mirror's list is no longer. More is another party's
+/// to make the walk long with.
+pub(crate) const MAX_LINKS: usize = 256;
+
+/// Of `links`, the web links ([`Link::parse`]; another is gone on with by
+/// no host), each once, the first [`MAX_LINKS`] of them in their order.
+pub(crate) fn web_links(links: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    links
+        .into_iter()
+        .filter(|l| Link::parse(l, 0).is_some() && seen.insert(l.trim().to_string()))
+        .take(MAX_LINKS)
+        .collect()
+}
+
 /// A link walked through the hosts to its file.
 pub struct Resolver {
     cx: Context,
@@ -336,12 +353,19 @@ pub struct Resolver {
     /// The host that answered last.
     host: &'static str,
     /// The other links the last page named (mirrors), and their hop.
-    alts: Vec<String>,
+    alts: VecDeque<String>,
     alt_hops: u8,
     /// [`Resolver::try_next`] was called: the next start goes on with it.
     resume: bool,
     /// A link that gave a page (a browser may still get its file).
     paged: bool,
+}
+
+/// What a link or a host's answer came to: the outcome, or another link
+/// to open (`Resolver::link`).
+enum Then {
+    Out(Next<Result<Target, Fetch>>),
+    Open,
 }
 
 impl Resolver {
@@ -354,7 +378,7 @@ impl Resolver {
             hops: 0,
             task: None,
             host: "",
-            alts: Vec::new(),
+            alts: VecDeque::new(),
             alt_hops: 0,
             resume: false,
             paged: false,
@@ -365,25 +389,25 @@ impl Resolver {
     /// next of the links the page named (a mirror), if there is one; then
     /// run the resolver again.
     pub(crate) fn try_next(&mut self) -> bool {
-        if self.alts.is_empty() {
+        let Some(link) = self.alts.pop_front() else {
             return false;
-        }
-        self.link = self.alts.remove(0);
+        };
+        self.link = link;
         self.hops = self.alt_hops;
         self.resume = true;
         true
     }
 
     /// The next alternative after one gave `err`, else the end.
-    fn or_next(&mut self, err: Fetch) -> Next<Result<Target, Fetch>> {
+    fn or_next(&mut self, err: Fetch) -> Then {
         self.paged |= err == Fetch::Page;
-        if self.alts.is_empty() {
+        let Some(link) = self.alts.pop_front() else {
             // a page beats an error: a browser may still get the file
-            return Next::Done(Err(if self.paged { Fetch::Page } else { err }));
-        }
-        self.link = self.alts.remove(0);
+            return Then::Out(Next::Done(Err(if self.paged { Fetch::Page } else { err })));
+        };
+        self.link = link;
         self.hops = self.alt_hops;
-        self.open()
+        Then::Open
     }
 
     /// The link it goes on with (the one it was made for, at first).
@@ -396,7 +420,18 @@ impl Resolver {
         self.host
     }
 
+    /// The link opened, and the next after each that ends without a
+    /// request, until one asks or the links end: one after another, however
+    /// many a page named.
     fn open(&mut self) -> Next<Result<Target, Fetch>> {
+        loop {
+            if let Then::Out(next) = self.open_one() {
+                return next;
+            }
+        }
+    }
+
+    fn open_one(&mut self) -> Then {
         let Some(link) = Link::parse(&self.link, self.hops) else {
             return self.or_next(Fetch::Failed(NOT_WEB.into()));
         };
@@ -407,27 +442,37 @@ impl Resolver {
         let mut task = host.open(&link, self.want.as_ref(), &self.cx.config);
         let next = task.start();
         self.task = Some(task);
-        self.step(next)
+        self.then(next)
     }
 
     fn step(&mut self, next: Next<Resolved>) -> Next<Result<Target, Fetch>> {
+        match self.then(next) {
+            Then::Out(next) => next,
+            Then::Open => self.open(),
+        }
+    }
+
+    fn then(&mut self, next: Next<Resolved>) -> Then {
         match next {
-            Next::Ask(r) => Next::Ask(r),
+            Next::Ask(r) => Then::Out(Next::Ask(r)),
             // (a file's address a page or an API gave is a link too)
             Next::Done(Resolved::File(t)) => match Link::parse(&t.url, 0) {
-                Some(_) => Next::Done(Ok(t)),
+                Some(_) => Then::Out(Next::Done(Ok(t))),
                 None => self.or_next(Fetch::Failed(NOT_WEB.into())),
             },
-            Next::Done(Resolved::Follow(mut links))
-                if self.hops < MAX_HOPS && !links.is_empty() =>
-            {
+            Next::Done(Resolved::Follow(links)) if self.hops < MAX_HOPS && !links.is_empty() => {
+                // (a list of nothing but what is no web link is that)
+                let mut links: VecDeque<String> = web_links(links).into();
+                let Some(first) = links.pop_front() else {
+                    return self.or_next(Fetch::Failed(NOT_WEB.into()));
+                };
                 self.hops += 1;
-                self.link = links.remove(0);
+                self.link = first;
                 // the page's other links before those of an earlier page
                 links.append(&mut self.alts);
                 self.alts = links;
                 self.alt_hops = self.hops;
-                self.open()
+                Then::Open
             }
             Next::Done(Resolved::Follow(_) | Resolved::Page) => self.or_next(Fetch::Page),
             Next::Done(Resolved::Failed(e)) => {
@@ -620,6 +665,80 @@ mod tests {
             ))))
         );
         assert_ne!(resolve(page, &[]), Err(Fetch::Failed("other".into())));
+    }
+
+    /// A page naming `links`.
+    struct Lists(Vec<String>);
+
+    impl Host for Lists {
+        fn name(&self) -> &'static str {
+            "lists"
+        }
+        fn accepts(&self, link: &Link) -> bool {
+            link.on("lists.test")
+        }
+        fn open(&self, _: &Link, _: Option<&Want>, _: &Config) -> BoxTask<Resolved> {
+            crate::net::Ready::boxed(Resolved::Follow(self.0.clone()))
+        }
+    }
+
+    fn listing(links: Vec<String>) -> Context {
+        let mut hosts = Hosts::default();
+        hosts.first(Box::new(Lists(links)));
+        Context {
+            hosts: Arc::new(hosts),
+            ..Default::default()
+        }
+    }
+
+    /// Of a list, the web links once each, its first ones.
+    #[test]
+    fn web_links_of_a_list() {
+        let mut list: Vec<String> = ["", "http", "file:///x", " http://a.test/1 "]
+            .map(String::from)
+            .to_vec();
+        list.extend((0..1000).map(|i| format!("http://a.test/{}", i % 300)));
+        let links = web_links(list);
+        assert_eq!(links.len(), MAX_LINKS);
+        assert_eq!(
+            links[..3],
+            [" http://a.test/1 ", "http://a.test/0", "http://a.test/2"]
+        );
+        assert!(links.iter().all(|l| Link::parse(l, 0).is_some()));
+    }
+
+    /// However long a page's list, its links are walked one after another
+    /// (no deeper for each that ends without a request), and the first ones
+    /// only.
+    #[test]
+    fn long_lists_walked_in_turn() {
+        let run_small = |links: Vec<String>| {
+            std::thread::Builder::new()
+                .stack_size(256 << 10)
+                .spawn(move || {
+                    let cx = listing(links);
+                    run(
+                        &mut Resolver::new("https://lists.test/w", None, &cx),
+                        &Canned(Default::default()),
+                    )
+                })
+                .unwrap()
+                .join()
+                .unwrap()
+        };
+        // nothing a host opens: what is no web link
+        let junk = vec![String::new(); 100_000];
+        assert_eq!(run_small(junk), Err(Fetch::Failed(NOT_WEB.into())));
+        // pages for a browser, then a file past the first ones: a page
+        let mut pages: Vec<String> = (0..100_000)
+            .map(|i| format!("https://1drv.ms/u/{i}"))
+            .collect();
+        pages.push("http://e.test/a.zip".into());
+        assert_eq!(run_small(pages.clone()), Err(Fetch::Page));
+        // (a file among the first ones comes)
+        pages.truncate(MAX_LINKS - 1);
+        pages.push("http://e.test/a.zip".into());
+        assert_eq!(run_small(pages), Ok(Target::url("http://e.test/a.zip")));
     }
 
     #[test]
