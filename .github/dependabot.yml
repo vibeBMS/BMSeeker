@@ -1,8 +1,12 @@
 # Weekly dependency updates. Minor and patch releases of each ecosystem come
 # as one grouped pull request; a major release gets its own. A release is
-# taken once it is 7 days old (cooldown): the merge workflow merges what
-# passes CI with no person looking, and one that is withdrawn or reported in
-# its first week then never arrives. (Security updates do not wait.)
+# taken once it is 7 days old (cooldown): one that is withdrawn or reported
+# in its first week then never arrives. (Security updates do not wait.)
+# The merge workflow (.github/workflows/dependabot-merge.yml) merges the
+# crates' and the Go modules' minor and patch updates once CI passes, with
+# no person looking. A major update waits for a person, and so does every
+# GitHub Actions update: actions run in the jobs that build and publish the
+# releases.
 version: 2
 updates:
   - package-ecosystem: cargo
