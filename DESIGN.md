@@ -773,3 +773,18 @@ merged by hand). None of these files is in a release's packages: the
 programs show them, compiled in from the committed files (what CI
 checked): `bmseeker licenses`, and the window's and the web page's
 Settings, Licences.
+
+Dependabot (`.github/dependabot.yml`) proposes the updates weekly, each
+release once it is 7 days old (its cooldown: one withdrawn or reported in
+its first week never arrives). `.github/workflows/dependabot-merge.yml`
+merges with no person looking, once CI has passed on the pull request: the
+minor and patch updates of the crates and of the window's Go modules. What
+waits for a person: a new major version, a git dependency's move from one
+commit to another, and the GitHub Actions updates, with any pull request
+whose commit changes a file under `.github/` (or whose list of files may
+be cut short: GitHub lists 300 a page): actions run in the jobs that
+build and publish the releases. A release is published with no person
+approving it. A maintainer who wants that can give the jobs that publish
+(`release` in `ci.yml` and `release.yml`) an environment with a required
+reviewer (Settings › Environments): every release, the nightly of each
+push too, would then wait for that approval. The repository has none.

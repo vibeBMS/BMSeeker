@@ -2,10 +2,12 @@
 """Tests of the hold in .github/workflows/dependabot-merge.yml (its held.py, which
 prints the updates that wait for a person): python3 .github/dependabot_merge_test.py
 (CI's test job runs it)."""
+import json
 import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 import textwrap
 import unittest
 
@@ -15,9 +17,20 @@ HELD = textwrap.dedent(text[text.index("held.py\" <<'EOF'\n") + len("held.py\" <
 OWN = "bmseeker" if 'OWN = {"bmseeker"}' in HELD else None
 
 
-def held(message):
-    """The names held, in the order printed."""
-    out = subprocess.run([sys.executable, "-I", "-c", HELD], input=message, capture_output=True, text=True, check=True)
+CARGO = "dependabot/cargo/cargo-0123456789"
+
+
+def held(message, branch=CARGO, files=("Cargo.toml", "Cargo.lock")):
+    """The names held, in the order printed, for a commit of Dependabot's on
+    branch that changes files (None: GitHub gave no list)."""
+    head = {"commit": {"message": message}}
+    if files is not None:
+        head["files"] = [f if isinstance(f, dict) else {"filename": f, "status": "modified"} for f in files]
+    with tempfile.TemporaryDirectory() as d:
+        path = pathlib.Path(d, "commit.json")
+        path.write_text(json.dumps(head))
+        out = subprocess.run([sys.executable, "-I", "-c", HELD, branch, path], input=message, capture_output=True,
+                             text=True, check=True)
     return [line.split()[0] for line in out.stdout.splitlines()]
 
 
@@ -61,8 +74,51 @@ class Held(unittest.TestCase):
     def test_no_update_found(self):
         self.assertEqual(held("Something else\n"), ["no"])
 
+    def test_github_actions_updates_wait(self):
+        # whatever their versions: actions run in the jobs that build, sign
+        # and publish the releases
+        minor = updates(("actions/checkout", "7.0.1", "7.1.0"), ("actions/cache", "5.0.0", "5.0.1"))
+        branch = "dependabot/github_actions/actions-0123456789"
+        self.assertEqual(held(minor, branch, [".github/workflows/ci.yml"]), ["github-actions", ".github/workflows/ci.yml"])
+        # (by its branch alone, as by its files alone)
+        self.assertEqual(held(minor, branch, ["action.yml"]), ["github-actions"])
+        self.assertEqual(held(minor, branch, []), ["github-actions"])
+
+    def test_a_change_under_github_waits(self):
+        cargo = updates(("serde", "1.0.1", "1.0.2"))
+        for path in (".github/workflows/ci.yml", ".github/actions/android-setup/action.yml", ".github/dependabot.yml",
+                     ".github/dependabot_merge_test.py"):
+            self.assertEqual(held(cargo, files=["Cargo.lock", path]), [path])
+        # a file moved out of .github/, or into it
+        self.assertEqual(held(cargo, files=[{"filename": "x.yml", "previous_filename": ".github/workflows/ci.yml"}]),
+                         [".github/workflows/ci.yml"])
+        self.assertEqual(held(cargo, files=[{"filename": ".github/workflows/x.yml", "previous_filename": "x.yml"}]),
+                         [".github/workflows/x.yml"])
+        # (only the top folder .github/ is held)
+        self.assertEqual(held(cargo, files=["Cargo.lock", "docs/.github/x.yml", ".githubx/y", "src/.github.rs"]), [])
+
+    def test_a_list_of_files_that_may_be_cut_short_waits(self):
+        # GitHub lists a commit's files 300 a page, and no further than 3000
+        cargo = updates(("serde", "1.0.1", "1.0.2"))
+        self.assertEqual(held(cargo, files=[f"vendor/f{i}.rs" for i in range(299)]), [])
+        for n in (300, 3000):
+            self.assertEqual(held(cargo, files=[f"vendor/f{i}.rs" for i in range(n)]), ["files"], n)
+        self.assertEqual(held(cargo, files=None), ["files"])
+
+    def test_the_script_is_given_the_branch_and_the_commit(self):
+        self.assertIn('held.py" "$BRANCH" "$RUNNER_TEMP/commit.json" < "$RUNNER_TEMP/msg")', text)
+        self.assertIn('gh api "repos/$REPO/commits/$SHA" > "$RUNNER_TEMP/commit.json"', text)
+
 
 class Merged(unittest.TestCase):
+    def test_minor_and_patch_updates_of_crates_and_go_modules_are_merged(self):
+        self.assertEqual(held(updates(("serde", "1.0.1", "1.0.2"), ("tokio", "1.40.0", "1.41.0"), ("rand", "0.8.4", "0.8.5")),
+                              CARGO, ["Cargo.toml", "Cargo.lock", "crates/a/Cargo.toml"]), [])
+        self.assertEqual(held(updates(("github.com/o/m", "1.2.0", "1.3.0")), "dependabot/go_modules/gui/go-0123456789",
+                              ["gui/go.mod", "gui/go.sum"]), [])
+        self.assertEqual(held(bumps("rust-toolchain", "1.92.0", "1.93.0"), "dependabot/rust_toolchain/rust-toolchain-1.93.0",
+                              ["rust-toolchain.toml"]), [])
+
     def test_a_merge_starts_ci_on_the_default_branch(self):
         # A merge made with a workflow's own token starts no workflow run, so
         # main would go untested and unpublished (nightly, site, update list)
